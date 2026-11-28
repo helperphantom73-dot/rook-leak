@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
 
-const VERSION = '1.0.0';
+const VERSION = '1.0.1';
 const MAX_FILE_BYTES = 1024 * 1024; // 1 MB
 const BADGE_MARKDOWN =
   '![Checked with rook-leak](https://img.shields.io/badge/Checked%20with-rook--leak-2ea44f?style=flat-square)';
@@ -98,8 +98,10 @@ const VALID_MNEMONIC_LENGTHS = new Set([12, 15, 18, 21, 24]);
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const TEMPLATE_VALUE_RE =
   /^(?:\$\{[^}]+\}|\{\{[^}]+\}\}|<[A-Za-z0-9_.:-]+>|%[A-Za-z0-9_.-]+%|\$[A-Za-z_][A-Za-z0-9_]*)$/;
+
+// FIX: auth and pat must not match inside words like AUTHOR or PATH
 const SENSITIVE_KEY_NAME_RE =
-  /(?:api[-_]?key|secret|token|auth|password|passwd|credential|private|bearer|pat)/i;
+  /(?:api[-_]?key|secret|token|auth(?![A-Za-z])|password|passwd|credential|private|bearer|pat(?![A-Za-z]))/i;
 
 const HIGH_SIGNAL_RULES = [
   {
@@ -195,8 +197,9 @@ const CRYPTO_MNEMONIC_RE =
 const BEARER_ENTROPY_RE =
   /\bBearer\s+([A-Za-z0-9._+/=-]{20,})(?![A-Za-z0-9._+/=-])/gi;
 
+// FIX: Escaped the hyphen in the character class to prevent SyntaxError (Range out of order)
 const ASSIGNMENT_ENTROPY_RE =
-  /([A-Za-z0-9_.-]*(?:api[-_]?key|secret|token|auth|password|bearer)[A-Za-z0-9_.-]*)["'`]?\s*(?<![=!<>])(?:=(?!=)|:(?!:)|=>)\s*(?:"([^"\\\r\n]{20,})"|'([^'\\\r\n]{20,})'|`([^`$\\\r\n]{20,})`|(?![/])([A-Za-z0-9_+/=.~:-]{20,})(?![A-Za-z0-9_+/=.~:-(]))/gi;
+  /([A-Za-z0-9_.-]*(?:api[-_]?key|secret|token|auth|password|bearer)[A-Za-z0-9_.-]*)["'`]?\s*(?<![=!<>])(?:=(?!=)|:(?!:)|=>)\s*(?:"([^"\\\r\n]{20,})"|'([^'\\\r\n]{20,})'|`([^`$\\\r\n]{20,})`|(?![/])([A-Za-z0-9_+/=.~:\-]{20,})(?![A-Za-z0-9_+/=.~:\-(]))/gi;
 
 function printHelp() {
   const text = `rook-leak v${VERSION} — Zero-dependency secret & MCP config scanner
@@ -368,8 +371,8 @@ function isNonSecretLiteral(value) {
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(v) && !/^[a-z][a-z0-9+.-]*:\/\/[^/@\s]+:[^/@\s]+@/i.test(v)) {
     return true;
   }
-  // File paths
-  if (/^(?:\.\.?\/|\/[A-Za-z0-9_.-]+\/)/.test(v)) return true;
+  // FIX: File paths (including Windows drive-letter paths)
+  if (/^(?:\.\.?[\\/]|\/[A-Za-z0-9_.-]+\/|[A-Za-z]:[\\/])/.test(v)) return true;
   // Pure ALL_CAPS constant names without digits
   if (/^[A-Z][A-Z0-9_]{19,}$/.test(v) && !/\d/.test(v)) return true;
   return false;
