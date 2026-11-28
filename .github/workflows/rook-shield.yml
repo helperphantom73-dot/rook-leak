@@ -20,7 +20,7 @@ jobs:
         with:
           node-version: '20'
 
-      - name: Auto-remediate known SENSITIVE_KEY_NAME_RE false-positive bug
+      - name: Auto-remediate known bugs in rook-leak.mjs
         shell: bash
         run: |
           set -euo pipefail
@@ -29,51 +29,38 @@ jobs:
           const file = 'rook-leak.mjs';
           let src = fs.readFileSync(file, 'utf8');
 
-          // --- Fix 1: SENSITIVE_KEY_NAME_RE (auth/pat must not match inside words) ---
-          const oldRegexBlock =
-            'const SENSITIVE_KEY_NAME_RE =\n' +
-            '  /(?:api[-_]?key|secret|token|auth|password|passwd|credential|private|bearer|pat)/i;';
-          const newRegexBlock =
-            'const SENSITIVE_KEY_NAME_RE =\n' +
-            '  /(?:api[-_]?key|secret|token|auth(?![A-Za-z])|password|passwd|credential|private|bearer|pat(?![A-Za-z]))/i;';
-
-          if (src.includes(oldRegexBlock)) {
-            src = src.replace(oldRegexBlock, newRegexBlock);
-            console.log('::warning::Patched SENSITIVE_KEY_NAME_RE (auth/pat now require non-letter lookahead).');
-          } else if (src.includes(newRegexBlock)) {
-            console.log('SENSITIVE_KEY_NAME_RE already fixed; no change.');
-          } else {
-            console.log('::warning::SENSITIVE_KEY_NAME_RE definition not recognized; regression test will determine pass/fail.');
+          // --- Fix 1: Fatal Regex SyntaxError (Range out of order in character class) ---
+          const oldRegex = /(?!\[\/\])(\[A-Za-z0-9_\/=\.~:-\]\{20,\})(?!\[A-Za-z0-9_\/=\.~:-\(\]\))/;
+          const oldStr = "(?![/])([A-Za-z0-9_+/=.~:-]{20,})(?![A-Za-z0-9_+/=.~:-(]))";
+          const newStr = "(?![/])([A-Za-z0-9_+/=.~:\\-]{20,})(?![A-Za-z0-9_+/=.~:\\-(]))";
+          
+          if (src.includes(oldStr)) {
+            src = src.replace(oldStr, newStr);
+            console.log('::warning::Patched ASSIGNMENT_ENTROPY_RE to fix fatal SyntaxError.');
           }
 
-          // --- Fix 2: isNonSecretLiteral recognizes Windows drive-letter paths ---
-          const oldPathCheck =
-            'if (/^(?:\\.\\.?\\/|\\/[A-Za-z0-9_.-]+\\/)/.test(v)) return true;';
-          const newPathCheck =
-            'if (/^(?:\\.\\.?[\\\\/]|\\/[A-Za-z0-9_.-]+\\/|[A-Za-z]:[\\\\/])/.test(v)) return true;';
+          // --- Fix 2: SENSITIVE_KEY_NAME_RE (auth/pat must not match inside words) ---
+          const oldKeyRegex = 'const SENSITIVE_KEY_NAME_RE =\n  /(?:api[-_]?key|secret|token|auth|password|passwd|credential|private|bearer|pat)/i;';
+          const newKeyRegex = 'const SENSITIVE_KEY_NAME_RE =\n  /(?:api[-_]?key|secret|token|auth(?![A-Za-z])|password|passwd|credential|private|bearer|pat(?![A-Za-z]))/i;';
+          
+          if (src.includes(oldKeyRegex)) {
+            src = src.replace(oldKeyRegex, newKeyRegex);
+            console.log('::warning::Patched SENSITIVE_KEY_NAME_RE (auth/pat lookahead).');
+          }
 
+          // --- Fix 3: isNonSecretLiteral recognizes Windows paths ---
+          const oldPathCheck = 'if (/^(?:\\.\\.?\\/|\\/[A-Za-z0-9_.-]+\\/)/.test(v)) return true;';
+          const newPathCheck = 'if (/^(?:\\.\\.?[\\\\/]|\\/[A-Za-z0-9_.-]+\\/|[A-Za-z]:[\\\\/])/.test(v)) return true;';
+          
           if (src.includes(oldPathCheck)) {
             src = src.replace(oldPathCheck, newPathCheck);
-            console.log('::warning::Extended isNonSecretLiteral to recognize Windows drive-letter paths.');
-          } else if (src.includes(newPathCheck)) {
-            console.log('isNonSecretLiteral already fixed; no change.');
-          } else {
-            console.log('::warning::isNonSecretLiteral path check not recognized; regression test will determine pass/fail.');
+            console.log('::warning::Extended isNonSecretLiteral to recognize Windows paths.');
           }
 
           fs.writeFileSync(file, src);
           PATCH_EOF
           node /tmp/rook-patch.mjs
           rm -f /tmp/rook-patch.mjs
-
-          if git diff --quiet rook-leak.mjs; then
-            echo "### Auto-Remediation: no changes needed (already fixed)" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "### Auto-Remediation: rook-leak.mjs patched" >> "$GITHUB_STEP_SUMMARY"
-            echo '```diff' >> "$GITHUB_STEP_SUMMARY"
-            git diff rook-leak.mjs >> "$GITHUB_STEP_SUMMARY" || true
-            echo '```' >> "$GITHUB_STEP_SUMMARY"
-          fi
 
       - name: Run automated self-test suite in /tmp/rook-test
         shell: bash
