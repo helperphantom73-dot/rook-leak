@@ -20,48 +20,6 @@ jobs:
         with:
           node-version: '20'
 
-      - name: Auto-remediate known bugs in rook-leak.mjs
-        shell: bash
-        run: |
-          set -euo pipefail
-          cat > /tmp/rook-patch.mjs <<'PATCH_EOF'
-          import fs from 'node:fs';
-          const file = 'rook-leak.mjs';
-          let src = fs.readFileSync(file, 'utf8');
-
-          // --- Fix 1: Fatal Regex SyntaxError (Range out of order in character class) ---
-          const oldRegex = /(?!\[\/\])(\[A-Za-z0-9_\/=\.~:-\]\{20,\})(?!\[A-Za-z0-9_\/=\.~:-\(\]\))/;
-          const oldStr = "(?![/])([A-Za-z0-9_+/=.~:-]{20,})(?![A-Za-z0-9_+/=.~:-(]))";
-          const newStr = "(?![/])([A-Za-z0-9_+/=.~:\\-]{20,})(?![A-Za-z0-9_+/=.~:\\-(]))";
-          
-          if (src.includes(oldStr)) {
-            src = src.replace(oldStr, newStr);
-            console.log('::warning::Patched ASSIGNMENT_ENTROPY_RE to fix fatal SyntaxError.');
-          }
-
-          // --- Fix 2: SENSITIVE_KEY_NAME_RE (auth/pat must not match inside words) ---
-          const oldKeyRegex = 'const SENSITIVE_KEY_NAME_RE =\n  /(?:api[-_]?key|secret|token|auth|password|passwd|credential|private|bearer|pat)/i;';
-          const newKeyRegex = 'const SENSITIVE_KEY_NAME_RE =\n  /(?:api[-_]?key|secret|token|auth(?![A-Za-z])|password|passwd|credential|private|bearer|pat(?![A-Za-z]))/i;';
-          
-          if (src.includes(oldKeyRegex)) {
-            src = src.replace(oldKeyRegex, newKeyRegex);
-            console.log('::warning::Patched SENSITIVE_KEY_NAME_RE (auth/pat lookahead).');
-          }
-
-          // --- Fix 3: isNonSecretLiteral recognizes Windows paths ---
-          const oldPathCheck = 'if (/^(?:\\.\\.?\\/|\\/[A-Za-z0-9_.-]+\\/)/.test(v)) return true;';
-          const newPathCheck = 'if (/^(?:\\.\\.?[\\\\/]|\\/[A-Za-z0-9_.-]+\\/|[A-Za-z]:[\\\\/])/.test(v)) return true;';
-          
-          if (src.includes(oldPathCheck)) {
-            src = src.replace(oldPathCheck, newPathCheck);
-            console.log('::warning::Extended isNonSecretLiteral to recognize Windows paths.');
-          }
-
-          fs.writeFileSync(file, src);
-          PATCH_EOF
-          node /tmp/rook-patch.mjs
-          rm -f /tmp/rook-patch.mjs
-
       - name: Run automated self-test suite in /tmp/rook-test
         shell: bash
         run: |
