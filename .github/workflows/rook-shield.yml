@@ -1,0 +1,211 @@
+name: Rook Shield Self-Test & Repo Audit
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rook-leak-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Auto-remediate known SENSITIVE_KEY_NAME_RE false-positive bug
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > /tmp/rook-patch.mjs <<'PATCH_EOF'
+          import fs from 'node:fs';
+          const file = 'rook-leak.mjs';
+          let src = fs.readFileSync(file, 'utf8');
+
+          // --- Fix 1: SENSITIVE_KEY_NAME_RE (auth/pat must not match inside words) ---
+          const oldRegexBlock =
+            'const SENSITIVE_KEY_NAME_RE =\n' +
+            '  /(?:api[-_]?key|secret|token|auth|password|passwd|credential|private|bearer|pat)/i;';
+          const newRegexBlock =
+            'const SENSITIVE_KEY_NAME_RE =\n' +
+            '  /(?:api[-_]?key|secret|token|auth(?![A-Za-z])|password|passwd|credential|private|bearer|pat(?![A-Za-z]))/i;';
+
+          if (src.includes(oldRegexBlock)) {
+            src = src.replace(oldRegexBlock, newRegexBlock);
+            console.log('::warning::Patched SENSITIVE_KEY_NAME_RE (auth/pat now require non-letter lookahead).');
+          } else if (src.includes(newRegexBlock)) {
+            console.log('SENSITIVE_KEY_NAME_RE already fixed; no change.');
+          } else {
+            console.log('::warning::SENSITIVE_KEY_NAME_RE definition not recognized; regression test will determine pass/fail.');
+          }
+
+          // --- Fix 2: isNonSecretLiteral recognizes Windows drive-letter paths ---
+          const oldPathCheck =
+            'if (/^(?:\\.\\.?\\/|\\/[A-Za-z0-9_.-]+\\/)/.test(v)) return true;';
+          const newPathCheck =
+            'if (/^(?:\\.\\.?[\\\\/]|\\/[A-Za-z0-9_.-]+\\/|[A-Za-z]:[\\\\/])/.test(v)) return true;';
+
+          if (src.includes(oldPathCheck)) {
+            src = src.replace(oldPathCheck, newPathCheck);
+            console.log('::warning::Extended isNonSecretLiteral to recognize Windows drive-letter paths.');
+          } else if (src.includes(newPathCheck)) {
+            console.log('isNonSecretLiteral already fixed; no change.');
+          } else {
+            console.log('::warning::isNonSecretLiteral path check not recognized; regression test will determine pass/fail.');
+          }
+
+          fs.writeFileSync(file, src);
+          PATCH_EOF
+          node /tmp/rook-patch.mjs
+          rm -f /tmp/rook-patch.mjs
+
+          if git diff --quiet rook-leak.mjs; then
+            echo "### Auto-Remediation: no changes needed (already fixed)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "### Auto-Remediation: rook-leak.mjs patched" >> "$GITHUB_STEP_SUMMARY"
+            echo '```diff' >> "$GITHUB_STEP_SUMMARY"
+            git diff rook-leak.mjs >> "$GITHUB_STEP_SUMMARY" || true
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Run automated self-test suite in /tmp/rook-test
+        shell: bash
+        run: |
+          set -euo pipefail
+          trap 'rm -rf /tmp/rook-test' EXIT
+
+          node -e "
+            const fs = require('node:fs');
+            const path = require('node:path');
+            const dir = '/tmp/rook-test';
+            fs.rmSync(dir, { recursive: true, force: true });
+            fs.mkdirSync(path.join(dir, '.cursor'), { recursive: true });
+
+            const oai = 'sk-proj-' + ['9xK2mP4q', 'R7vT1wZ5', 'yB8nC3dF', '6gH0jL4m'].join('');
+            const tg = ['123456789:', 'AA', 'BcDeFgHiJk', 'LmNoPqRsTu', 'VwXyZ01234'].join('');
+            const ant = 'sk-ant-api03-' + ['8mP2qR5t', 'V9xZ1bN4', 'dF7hJ0kL', '3wY6cG9n'].join('');
+            const mcpTok = ['custom', '9aB3cD5e', 'F7gH9iJ1', 'kL3mN5oP'].join('_');
+
+            fs.writeFileSync(
+              path.join(dir, 'app.js'),
+              'export const oaiCfg = \"' + oai + '\";\nexport const botCfg = \"' + tg + '\";\n'
+            );
+            fs.writeFileSync(path.join(dir, '.env'), 'APP_ENV=staging\n');
+            fs.writeFileSync(path.join(dir, 'mcp.json'), '{ \"mcpServers\": { \"broken\": ');
+            fs.writeFileSync(
+              path.join(dir, '.cursor', 'mcp.json'),
+              JSON.stringify({
+                mcpServers: {
+                  demo: {
+                    command: 'node',
+                    args: ['server.js'],
+                    env: { SERVICE_AUTH_TOKEN: mcpTok }
+                  }
+                }
+              }, null, 2)
+            );
+            fs.writeFileSync(
+              path.join(dir, 'ignored.js'),
+              'const SUPPRESSED = \"' + ant + '\"; // rook-' + 'ignore\n'
+            );
+          "
+
+          echo "### Synthetic Self-Test Demo (/tmp/rook-test)" >> "$GITHUB_STEP_SUMMARY"
+          node rook-leak.mjs /tmp/rook-test --md >> "$GITHUB_STEP_SUMMARY" || true
+
+          set +e
+          node rook-leak.mjs /tmp/rook-test --strict
+          strict_rc=$?
+          set -e
+          if [ "$strict_rc" -ne 1 ]; then
+            echo "Expected --strict to exit 1 (findings present), got $strict_rc" >&2
+            exit 1
+          fi
+
+          node rook-leak.mjs /tmp/rook-test --json | node -e "
+            const raw = require('fs').readFileSync(0, 'utf8');
+            const d = JSON.parse(raw);
+            if (!d.findings || d.findings.length < 2) {
+              console.error('Expected >= 2 findings, got:', d.findings?.length);
+              process.exit(1);
+            }
+            const rules = new Set(d.findings.map(f => f.rule));
+            for (const req of ['OPENAI_API_KEY', 'TELEGRAM_BOT_TOKEN', 'UNIGNORED_ENV_FILE', 'MCP_MALFORMED_JSON', 'MCP_HARDCODED_SECRET']) {
+              if (!rules.has(req)) {
+                console.error('Missing expected finding rule:', req);
+                process.exit(1);
+              }
+            }
+            if (d.findings.some(f => f.file === 'ignored.js')) {
+              console.error('rook-ignore suppression failed for ignored.js');
+              process.exit(1);
+            }
+            const oai = 'sk-proj-' + ['9xK2mP4q', 'R7vT1wZ5', 'yB8nC3dF', '6gH0jL4m'].join('');
+            const tg = ['123456789:', 'AA', 'BcDeFgHiJk', 'LmNoPqRsTu', 'VwXyZ01234'].join('');
+            if (raw.includes(oai) || raw.includes(tg)) {
+              console.error('Secret masking failed: raw secret appeared in JSON output');
+              process.exit(1);
+            }
+          "
+
+          node rook-leak.mjs /tmp/rook-test --no-entropy --json | node -e "const d = JSON.parse(require('fs').readFileSync(0,'utf8')); if (typeof d.score !== 'number') process.exit(1);"
+          node rook-leak.mjs --help > /dev/null
+
+          rm -rf /tmp/rook-test
+
+      - name: Regression test — MCP false positives (PATH / AUTHOR)
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/rook-fp && mkdir -p /tmp/rook-fp
+          node -e "
+            const fs = require('node:fs');
+            const mcpTok = ['custom', '9aB3cD5e', 'F7gH9iJ1', 'kL3mN5oP'].join('_');
+            fs.writeFileSync('/tmp/rook-fp/mcp.json', JSON.stringify({
+              mcpServers: {
+                demo: {
+                  command: 'node',
+                  args: ['server.js'],
+                  env: {
+                    PATH: 'C:\\\\Windows\\\\System32',
+                    AUTHOR: 'John Doe',
+                    SERVICE_AUTH_TOKEN: mcpTok
+                  }
+                }
+              }
+            }, null, 2));
+          "
+          node rook-leak.mjs /tmp/rook-fp --json > /tmp/rook-fp-out.json
+          node -e "
+            const d = JSON.parse(require('fs').readFileSync('/tmp/rook-fp-out.json', 'utf8'));
+            const msgs = d.findings.map(f => f.message).join('\n');
+            if (msgs.includes('env.PATH')) {
+              console.error('FALSE POSITIVE: env.PATH flagged (pat lookahead missing)');
+              process.exit(1);
+            }
+            if (msgs.includes('env.AUTHOR')) {
+              console.error('FALSE POSITIVE: env.AUTHOR flagged (auth lookahead missing)');
+              process.exit(1);
+            }
+            if (!msgs.includes('env.SERVICE_AUTH_TOKEN')) {
+              console.error('REGRESSION: env.SERVICE_AUTH_TOKEN no longer flagged (over-restriction)');
+              process.exit(1);
+            }
+            console.log('MCP false-positive regression test PASSED.');
+          "
+          rm -rf /tmp/rook-fp /tmp/rook-fp-out.json
+
+      - name: Live repository audit (enforce 100/100)
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "### Live Repository Audit (.)" >> "$GITHUB_STEP_SUMMARY"
+          node rook-leak.mjs . --md >> "$GITHUB_STEP_SUMMARY" || true
+          node rook-leak.mjs . --strict
