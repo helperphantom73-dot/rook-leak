@@ -18,7 +18,7 @@
 Reach developers building AI agents, MCP servers, and Web3 tooling directly in their workflow:
 - **Gold Sponsor Slot (`0/2 Taken`):** `$199` *(TON / USDT-TON)* — Featured logo at the top of `README.md` + launch & update mentions on X.
 - **Mini Sponsor Slot (`0/3 Taken`):** `$49` *(TON / USDT-TON)* — Featured link in the sponsor table + release notes.
-- **Custom Security Setup / AI & Telegram Bots:** Starting at `$50` — DM [@YOUR_X_HANDLE](https://x.com/YOUR_X_HANDLE) on X or open an [Issue](https://github.com/helperphantom73-dot/rook-leak/issues).
+- **Custom Security Setup / AI & Telegram Bots:** Starting at `$50` — DM [@helperphan20355](https://x.com/helperphan20355) on X or open an [Issue](https://github.com/helperphantom73-dot/rook-leak/issues).
 
 ---
 
@@ -97,6 +97,6 @@ If `rook-leak` saved a key or improved your CI workflow:
 
     UQBVZgdOL10GT3msrt1dYe984myBB5G990x0q6EjNdLEj2FA
 
-- **X (Twitter):** []()
+- **X (Twitter):** [@helperphan20355](https://x.com/helperphan20355)
 
 MIT License — [`helperphantom73-dot`](https://github.com/helperphantom73-dot)
